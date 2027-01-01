@@ -1,98 +1,57 @@
 #!/usr/bin/env bash
+# Usage: ./build.sh [--static]
+#   --static  also run staticx
 
 set -euo pipefail
+cd "$(dirname "$0")"
 
-# Configuration
-SCRIPT="amcache-evilhunter.py"
-NAME="${SCRIPT%.*}"
-BUILD_DIR="build"
-LINUX_DIR="$BUILD_DIR/linux"
-WIN_DIR="$BUILD_DIR/windows"
+NAME="amcache-evilhunter"
+SCRIPT="$PWD/amcache-evilhunter.py"
 REQ="requirements.txt"
+VENV="build/venv"
+STATIC=0
+[ "${1:-}" = "--static" ] && STATIC=1
 
-WINEPREFIX="$(pwd)/$BUILD_DIR/wine_prefix"
-export WINEPREFIX
-export WINEARCH=win64
-
-# Windows Python installer version
-PYTHON_VERSION="3.11.5"
-PYTHON_INSTALLER_URL="https://www.python.org/ftp/python/${PYTHON_VERSION}/python-${PYTHON_VERSION}-amd64.exe"
-
-# Detect host package manager
-if command -v apt-get &>/dev/null; then PKG_MANAGER="apt-get"
-elif command -v dnf &>/dev/null; then PKG_MANAGER="dnf"
-else
-  echo "Error: only tested on Debian/Ubuntu or Fedora." >&2
+if [ ! -f "$REQ" ] || [ ! -f "$SCRIPT" ]; then
+  echo "Error: run this script from the repository (missing $REQ or $NAME.py)." >&2
   exit 1
 fi
 
-# Sanity check
-if [ ! -f "$REQ" ]; then
-  echo "Error: $REQ not found in $(pwd)" >&2
-  exit 1
+# Install Python, venv and binutils (PyInstaller needs objdump) if missing
+if ! python3 -c "import venv, ensurepip" 2>/dev/null || ! command -v objdump >/dev/null; then
+  echo "[*] Installing build dependencies..."
+  if command -v apt-get >/dev/null; then
+    sudo apt-get update
+    sudo apt-get install -y python3 python3-venv python3-pip binutils
+  elif command -v dnf >/dev/null; then
+    sudo dnf install -y python3 python3-pip binutils
+  else
+    echo "Error: install python3 (with venv and pip) and binutils, then run this script again." >&2
+    exit 1
+  fi
 fi
 
-# Install host deps
-if [ "$PKG_MANAGER" = "apt-get" ]; then
-  sudo apt-get update
-  sudo apt-get install -y \
-    python3 python3-dev python3-pip wget \
-    wine64 winetricks unzip zip
-elif [ "$PKG_MANAGER" = "dnf" ]; then
-  sudo dnf install -y \
-    python3 python3-devel python3-pip wget \
-    wine winetricks unzip zip
+echo "[*] Creating the build environment..."
+python3 -m venv "$VENV"
+"$VENV/bin/python" -m pip install --upgrade pip
+"$VENV/bin/python" -m pip install -r "$REQ" pyinstaller
+
+echo "[*] Building $NAME..."
+"$VENV/bin/python" -m PyInstaller --clean --noconfirm --onefile \
+  --name "$NAME" \
+  --distpath dist --workpath build/work --specpath build \
+  --hidden-import=Registry \
+  --collect-all=requests \
+  --collect-all=rich \
+  "$SCRIPT"
+
+if [ "$STATIC" = 1 ]; then
+  echo "[*] Making the binary static with staticx..."
+  "$VENV/bin/python" -m pip install staticx patchelf
+  PATH="$PWD/$VENV/bin:$PATH" staticx "dist/$NAME" "dist/$NAME.static"
+  mv "dist/$NAME.static" "dist/$NAME"
+  chmod 755 "dist/$NAME"
 fi
-
-# Prepare build dirs
-rm -rf "$BUILD_DIR"
-mkdir -p "$LINUX_DIR" "$WIN_DIR"
-
-# Linux build
-echo "[*] Installing Python deps for Linux build from $REQ…"
-pip3 install --upgrade -r "$REQ" pyinstaller staticx
-
-echo "[*] Running PyInstaller (onefile)…"
-pyinstaller --clean --onefile \
-            --name "$NAME" \
-            --distpath "$LINUX_DIR" \
-            --hidden-import=Registry \
-            --collect-all=requests \
-            --collect-all=rich \
-            "$SCRIPT"
-
-staticx "$LINUX_DIR/$NAME" \
-        "$LINUX_DIR/${NAME}-static"
-chmod +x "$LINUX_DIR/${NAME}-static"
-
-# Windows build under Wine
-echo "[*] Initializing 64-bit Wine prefix…"
-rm -rf "$WINEPREFIX"
-wineboot --init
-
-echo "[*] Downloading Windows Python ${PYTHON_VERSION} installer…"
-wget -q --show-progress \
-     "$PYTHON_INSTALLER_URL" \
-     -O "$BUILD_DIR/python-installer.exe"
-
-echo "[*] Installing Python into Wine…"
-wine "$BUILD_DIR/python-installer.exe" \
-     /quiet InstallAllUsers=1 PrependPath=1 TargetDir=C:\\Python /NoRestart
-
-echo "[*] Installing Python deps inside Wine from $REQ…"
-wine C:\\Python\\python.exe -m pip install --upgrade pip pyinstaller
-wine C:\\Python\\python.exe -m pip install --upgrade -r "$(winepath -w "$PWD/$REQ")"
-
-echo "[*] Building Windows EXE via PyInstaller…"
-wine C:\\Python\\python.exe -m PyInstaller --clean --onefile \
-     --name "${NAME}.exe" \
-     --distpath "$WIN_DIR" \
-     --hidden-import=Registry \
-     --collect-all=requests \
-     --collect-all=rich \
-     "$SCRIPT"
 
 echo
-echo "[*] Build complete!"
-echo " - Statically-linked Linux ELF:   $LINUX_DIR/${NAME}-static"
-echo " - Native Windows EXE via Wine:  $WIN_DIR/${NAME}.exe"
+echo "[*] Build complete: dist/$NAME"

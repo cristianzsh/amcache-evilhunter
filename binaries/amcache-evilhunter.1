@@ -1,4 +1,4 @@
-.TH AMCACHE-EVILHUNTER 1 "2025" "Version 0.0.3" "User Commands"
+.TH AMCACHE-EVILHUNTER 1 "2027" "Version 0.1.0" "User Commands"
 .SH NAME
 amcache-evilhunter \- parse and analyze Windows Amcache.hve registry hives with threat intelligence lookups
 .SH SYNOPSIS
@@ -6,6 +6,11 @@ amcache-evilhunter \- parse and analyze Windows Amcache.hve registry hives with 
 \-i
 .I PATH
 [OPTIONS]
+.br
+.B amcache-evilhunter
+\-\-clear\-cache
+[\-\-cache
+.IR FILE ]
 .SH DESCRIPTION
 .B AmCache-EvilHunter
 is a command-line tool to parse and analyze offline Windows
@@ -14,97 +19,170 @@ registry hives. It identifies evidence of program execution, flags suspicious ex
 
 .SH OPTIONS
 .TP
-.BR -i ", " --input " " \fIPATH\fR
+.BR \-i ", " \-\-input " " \fIPATH\fR
 Path to the
 .B Amcache.hve
-file. (Required)
+file. (Required, except with
+.B \-\-clear\-cache
+alone)
 .TP
-.B --start \fIYYYY-MM-DD\fR
+.B \-\-start \fIYYYY-MM-DD\fR
 Only include records on or after this date.
 .TP
-.B --end \fIYYYY-MM-DD\fR
+.B \-\-end \fIYYYY-MM-DD\fR
 Only include records on or before this date.
 .TP
-.B --search \fITERMS\fR
+.B \-\-search \fITERMS\fR
 Comma-separated, case-insensitive search terms.
 .TP
-.B --find-suspicious
+.B \-\-find\-suspicious
 Filter only records matching known suspicious executable name patterns.
 .TP
-.B --missing-publisher
+.B \-\-missing\-publisher
 Filter only records with a missing Publisher field.
 .TP
-.B --exclude-os
+.B \-\-exclude\-os
 Only include non-OS-component files.
 .TP
-.BR -v ", " --vt
+.BR \-v ", " \-\-vt
 Enable VirusTotal lookups (requires
 .BR VT_API_KEY
 environment variable).
 .TP
-.B --opentip
+.B \-\-opentip
 Enable Kaspersky OpenTIP lookups (requires
 .BR OPENTIP_API_KEY
 environment variable).
 .TP
-.B --only-detections
+.B \-\-only\-detections
 Show/save only files with one or more detections from VT or OpenTIP.
 .TP
-.B --json \fIPATH\fR
+.B \-\-json \fIPATH\fR
 Write JSON Lines output to
 .IR PATH .
 .TP
-.B --csv \fIPATH\fR
+.B \-\-csv \fIPATH\fR
 Write CSV output to
 .IR PATH .
 .TP
-.BR -V ", " --version
+.BR \-V ", " \-\-version
 Display version information and exit.
+.SS Known-good filtering
+.TP
+.B \-\-hashlookup
+Mark files known to CIRCL hashlookup. Automatic with
+.B \-\-vt
+and
+.BR \-\-opentip .
+.TP
+.B \-\-no\-hashlookup
+Do not send hashes to CIRCL hashlookup.
+.TP
+.B \-\-known\-good \fIFILE\fR
+Local known-good SHA-1 list: a text, CSV or NSRL file, or a baseline
+.B Amcache.hve
+from a clean machine. Can be given more than once.
+.TP
+.B \-\-hide\-known
+Leave known-good files out of the table and exports.
+.SS Lookup control
+.TP
+.B \-\-max\-lookups \fIN\fR
+Send at most
+.I N
+hashes to VirusTotal/OpenTIP, most suspicious first.
+.TP
+.B \-\-rpm \fIN\fR
+Limit to
+.I N
+lookups per minute (4 for the public VirusTotal API).
+.TP
+.B \-\-cache \fIFILE\fR
+Lookup cache file (see
+.BR FILES ).
+.TP
+.B \-\-cache\-ttl \fIDAYS\fR
+Reuse cached answers for
+.I DAYS
+days (default: 7; "unknown hash" answers: 1).
+.TP
+.B \-\-no\-cache
+Neither read nor write the lookup cache.
+.TP
+.B \-\-clear\-cache
+Delete every cached answer first. Without
+.BR \-i ,
+do only that and exit.
 
 .SH ENVIRONMENT VARIABLES
 .TP
 .BR VT_API_KEY
 VirusTotal API key used for hash lookups (required if
-.B --vt
+.B \-\-vt
 is specified).
 .TP
 .BR OPENTIP_API_KEY
 Kaspersky OpenTIP API key used for hash lookups (required if
-.B --opentip
+.B \-\-opentip
 is specified).
+
+.SH FILES
+.TP
+.I ~/.cache/amcache\-evilhunter/lookups.sqlite
+Lookup cache on Linux (under
+.B XDG_CACHE_HOME
+if it is set). It only stores hashes and verdicts.
+.TP
+.I %LOCALAPPDATA%\eamcache\-evilhunter\elookups.sqlite
+Lookup cache on Windows.
 
 .SH EXAMPLES
 .TP
 Parse and display all records:
 .EX
-amcache-evilhunter -i Amcache.hve
+amcache-evilhunter \-i Amcache.hve
 .EE
 .TP
 Filter by date range and search for "notepad":
 .EX
-amcache-evilhunter -i Amcache.hve --start 2021-01-01 --end 2021-12-31 --search notepad
+amcache-evilhunter \-i Amcache.hve \-\-start 2021-01-01 \-\-end 2021-12-31 \-\-search notepad
 .EE
 .TP
 Identify suspicious executables and query VirusTotal:
 .EX
-amcache-evilhunter -i Amcache.hve --find-suspicious -v
+amcache-evilhunter \-i Amcache.hve \-\-find\-suspicious \-v
 .EE
 .TP
 Export VirusTotal detections to JSON:
 .EX
 export VT_API_KEY=YOUR_API_KEY
-amcache-evilhunter -i Amcache.hve -v --only-detections --json detections.json
+amcache-evilhunter \-i Amcache.hve \-v \-\-only\-detections \-\-json detections.json
+.EE
+.TP
+Query VirusTotal with a public API key (4 requests per minute):
+.EX
+amcache-evilhunter \-i Amcache.hve \-v \-\-rpm 4
+.EE
+.TP
+Use a golden image as baseline and show only what is not known:
+.EX
+amcache-evilhunter \-i Amcache.hve \-\-opentip \-\-known\-good golden/Amcache.hve \-\-hide\-known
+.EE
+.TP
+Clear the lookup cache:
+.EX
+amcache-evilhunter \-\-clear\-cache
 .EE
 
 .SH REQUIREMENTS
 .PP
-Python 3.7 or higher, with the following packages:
+Python 3.8 or higher, with the following packages:
 .B requests,
 .B python-registry,
 .B rich.
 Install dependencies with:
 .EX
-pip3 install -r requirements.txt
+pip3 install \-r requirements.txt
 .EE
 
 .SH AUTHOR

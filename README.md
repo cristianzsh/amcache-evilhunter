@@ -13,11 +13,13 @@ https://github.com/user-attachments/assets/e23fb99b-48ad-4260-b372-2f15e5320c74
 * Identify executables without a publisher (`--missing-publisher`).
 * Kaspersky OpenTIP integration for hash lookups (`--opentip`, `--only-detections`).
 * VirusTotal integration for hash lookups (`--vt`, `--only-detections`).
-* Export results to JSON (`--json`) or CSV (`--csv`).
+* Known-good filtering before any lookup, using CIRCL hashlookup (`--hashlookup`) and your own lists or a baseline hive (`--known-good`).
+* Local lookup cache, rate limiting and quota handling (`--cache`, `--rpm`, `--max-lookups`).
+* Export results to JSON Lines (`--json`) or CSV (`--csv`).
 
 ## Requirements
 
-* Python 3.7 or higher
+* Python 3.8 or higher
 * [requests](https://pypi.org/project/requests/)
 * [python-registry](https://pypi.org/project/python-registry/)
 * [rich](https://pypi.org/project/rich/)
@@ -39,52 +41,106 @@ pip3 install -r requirements.txt
 ## Usage
 
 ```bash
-python3 amcache_evilhunter.py -i path/to/Amcache.hve [OPTIONS]
+python3 amcache-evilhunter.py -i path/to/Amcache.hve [OPTIONS]
 ```
 
 ### Options
 
-| Flag                 | Description                                                                |
-| -------------------- | -------------------------------------------------------------------------- |
-| `-i`, `--input PATH` | Path to `Amcache.hve` (required)                                           |
-| `--start YYYY-MM-DD` | Only include records on or after this date                                 |
-| `--end YYYY-MM-DD`   | Only include records on or before this date                                |
-| `--search TERMS`     | Comma-separated, case-insensitive search terms                             |
-| `--find-suspicious`  | Filter only records matching known suspicious patterns                     |
-| `--missing-publisher`| Filter only records with missing Publisher                                 |
-| `--exclude-os`       | Only include non-OS-component files                                        |
-| `--opentip`          | Enable Kaspersky OpenTIP lookups (requires `OPENTIP_API_KEY` env variable) |
-| `-v`, `--vt`         | Enable VirusTotal lookups (requires `VT_API_KEY` env variable)             |
-| `--only-detections`  | Show/save only files with ≥1 VT detection                                  |
-| `--json PATH`        | Path to write full JSON output                                             |
-| `--csv PATH`         | Path to write full CSV output                                              |
-| `-V`, `--version`    | Show version information                                                   |
+| Flag                  | Description                                                                |
+| --------------------- | -------------------------------------------------------------------------- |
+| `-i`, `--input PATH`  | Path to `Amcache.hve` (required, except with `--clear-cache` alone)        |
+| `--start YYYY-MM-DD`  | Only include records on or after this date                                 |
+| `--end YYYY-MM-DD`    | Only include records on or before this date                                |
+| `--search TERMS`      | Comma-separated, case-insensitive search terms                             |
+| `--find-suspicious`   | Filter only records matching known suspicious patterns                     |
+| `--missing-publisher` | Filter only records with missing Publisher                                 |
+| `--exclude-os`        | Only include non-OS-component files                                        |
+| `--opentip`           | Enable Kaspersky OpenTIP lookups (requires `OPENTIP_API_KEY` env variable) |
+| `-v`, `--vt`          | Enable VirusTotal lookups (requires `VT_API_KEY` env variable)             |
+| `--only-detections`   | Show/save only files with ≥1 detection (VirusTotal or OpenTIP)             |
+| `--json PATH`         | Path to write JSON Lines output                                            |
+| `--csv PATH`          | Path to write CSV output                                                   |
+| `-V`, `--version`     | Show version information                                                   |
+
+### Known-good filtering
+
+| Flag                | Description                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `--hashlookup`      | Mark files known to CIRCL hashlookup (automatic with `--vt`/`--opentip`)                          |
+| `--no-hashlookup`   | Do not send hashes to CIRCL hashlookup                                                            |
+| `--known-good FILE` | Local known-good SHA-1 list (text/CSV/NSRL) or a baseline `Amcache.hve` from a clean machine. Repeatable |
+| `--hide-known`      | Leave known-good files out of the table and exports                                               |
+
+### Lookup control
+
+| Flag                | Description                                                                 |
+| ------------------- | --------------------------------------------------------------------------- |
+| `--max-lookups N`   | Send at most N hashes to VirusTotal/OpenTIP, most suspicious first          |
+| `--rpm N`           | Limit to N lookups per minute (4 for the public VirusTotal API)             |
+| `--cache FILE`      | Lookup cache file                                                           |
+| `--cache-ttl DAYS`  | Reuse cached answers for DAYS days (default: 7; "unknown hash" answers: 1)  |
+| `--no-cache`        | Neither read nor write the lookup cache                                     |
+| `--clear-cache`     | Delete every cached answer first; without `-i`, do only that and exit       |
+
+## How lookups work
+
+With `--vt` or `--opentip`, a hash is only sent to the threat intelligence service when it can tell you something new:
+
+1. Each unique SHA-1 is looked up once, however many records share it.
+2. Hashes in your `--known-good` files are skipped.
+3. Hashes known to [CIRCL hashlookup](https://www.circl.lu/services/hashlookup/) are skipped, unless hashlookup itself lists the file as malicious.
+4. Answers already in the local cache are reused.
+5. The remaining hashes are queried, most suspicious first.
+
+Known files are not removed: they stay in the output, marked in the `Known?` column, unless `--hide-known` is given.
+
+> **Note:** with `--vt` or `--opentip`, the SHA-1 hashes are also sent to CIRCL hashlookup.
+
+The cache only stores hashes and verdicts. It is kept in `~/.cache/amcache-evilhunter/lookups.sqlite` on Linux and in `%LOCALAPPDATA%\amcache-evilhunter\lookups.sqlite` on Windows.
 
 ## Examples
 
 * **Parse and display all records**:
 
   ```bash
-  python3 amcache_evilhunter.py -i Amcache.hve
+  python3 amcache-evilhunter.py -i Amcache.hve
   ```
 
 * **Filter by date range and search for "notepad"**:
 
   ```bash
-  python3 amcache_evilhunter.py -i Amcache.hve --start 2021-01-01 --end 2021-12-31 --search notepad
+  python3 amcache-evilhunter.py -i Amcache.hve --start 2021-01-01 --end 2021-12-31 --search notepad
   ```
 
 * **Identify suspicious executables and query VirusTotal**:
 
   ```bash
-  python3 amcache_evilhunter.py -i Amcache.hve --find-suspicious -v
+  python3 amcache-evilhunter.py -i Amcache.hve --find-suspicious -v
   ```
 
 * **Export VirusTotal detections to JSON**:
 
   ```bash
   export VT_API_KEY=YOUR_API_KEY
-  python3 amcache_evilhunter.py -i Amcache.hve -v --only-detections --json detections.json
+  python3 amcache-evilhunter.py -i Amcache.hve -v --only-detections --json detections.json
+  ```
+
+* **Query VirusTotal with a public API key (4 requests per minute)**:
+
+  ```bash
+  python3 amcache-evilhunter.py -i Amcache.hve -v --rpm 4
+  ```
+
+* **Use a golden image as baseline and show only what is not known**:
+
+  ```bash
+  python3 amcache-evilhunter.py -i Amcache.hve --opentip --known-good golden/Amcache.hve --hide-known
+  ```
+
+* **Clear the lookup cache**:
+
+  ```bash
+  python3 amcache-evilhunter.py --clear-cache
   ```
 
 ## Environment variables
@@ -94,12 +150,19 @@ python3 amcache_evilhunter.py -i path/to/Amcache.hve [OPTIONS]
 
 ## Building executables
 
-A `build.sh` script is provided to generate standalone binaries for both Linux and Windows (via Wine).
+`build.sh` (Linux) and `build.bat` (Windows) generate a single self-contained binary in `dist/`. Each one creates a virtual environment in `build/`, installs the dependencies and runs PyInstaller.
 
 ```bash
 chmod +x build.sh
-./build.sh
+./build.sh            # dist/amcache-evilhunter
+./build.sh --static   # same, but not tied to the glibc of the build machine
 ```
+
+```bat
+build.bat             :: dist\amcache-evilhunter.exe
+```
+
+`build.bat` uses Python 3.12 and installs it with `winget` if it is missing.
 
 ## How to cite this work
 
